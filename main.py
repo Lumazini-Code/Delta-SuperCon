@@ -23,7 +23,7 @@ import torch.nn.functional as F
 CONFIG = {
     "EPOCHS":        400,
     "BATCH_SIZE":    1024,
-    "LEARNING_RATE": 8e-4,
+    "LEARNING_RATE": 5e-4,
     "WEIGHT_DECAY":  1e-5,
     "PATIENCE":      50,
     "T0":            50,
@@ -571,13 +571,14 @@ class SegmentedCalibrator(BaseEstimator, RegressorMixin):
         return np.clip(pred_cal, 0, self.max_tc)
 
 class HybridSpaceLoss(nn.Module):
-    def __init__(self, y_mean, y_std, delta_log=1.0, delta_orig=15.0, alpha=0.3):
+    def __init__(self, y_mean, y_std, delta_log=1.0, delta_orig=15.0, alpha=0.5, tc_scale=100.0):
         super().__init__()
         self.y_mean = y_mean
         self.y_std = y_std
         self.delta_log = delta_log
-        self.delta_orig = delta_orig  # Aumentado de 10 para 15
-        self.alpha = alpha  # Reduzido de 0.4 para 0.3 (damos mais peso ao espaço original agora)
+        self.delta_orig = delta_orig
+        self.alpha = alpha
+        self.tc_scale = tc_scale  # ⭐ Fator de normalização
 
     def forward(self, pred_norm, target_norm):
         log_loss = F.huber_loss(pred_norm, target_norm, delta=self.delta_log, reduction="none")
@@ -591,14 +592,17 @@ class HybridSpaceLoss(nn.Module):
         
         orig_loss = F.huber_loss(pred_tc, target_tc, delta=self.delta_orig, reduction="none")
         
-        # ⭐ PESOS DRASTICAMENTE AUMENTADOS para forçar o modelo a aprender alta Tc
-        w = torch.where(target_tc > 77, torch.full_like(target_tc, 25.0),
-              torch.where(target_tc > 30, torch.full_like(target_tc, 8.0),
+        # ⭐ AQUI ESTÁ A MÁGICA: Divide o erro em Kelvin para ficar na mesma escala do Log
+        orig_loss_scaled = orig_loss / self.tc_scale
+        
+        w = torch.where(target_tc > 77, torch.full_like(target_tc, 15.0),
+              torch.where(target_tc > 30, torch.full_like(target_tc, 5.0),
               torch.where(target_tc > 10, torch.full_like(target_tc, 2.0),
                           torch.ones_like(target_tc))))
         
-        total = self.alpha * log_loss + (1.0 - self.alpha) * orig_loss * w
+        total = self.alpha * log_loss + (1.0 - self.alpha) * orig_loss_scaled * w
         return total.mean()
+    
     
 def train_single(X_tr, y_tr, X_val, y_val, X_te, y_te, input_size, seed, 
                  tc_train_raw=None, y_mean=0.0, y_std=1.0):

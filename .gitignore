@@ -1,3 +1,7 @@
 *.parquet
 
 .venv/**
+
+*.pkl
+
+*.pt
